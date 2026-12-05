@@ -238,6 +238,11 @@ def synthesize(steps, cache_dir):
     if pending:
         log(f"Синтез {len(pending)} из {len(steps)} шагов...")
         engine = pyttsx3.init()
+        voices = engine.getProperty('voices')
+        for voice in voices:
+            if 'zira' in voice.name.lower() or 'zira' in voice.id.lower():
+                engine.setProperty('voice', voice.id)
+                break
         engine.setProperty("rate", TTS_RATE)
         engine.setProperty("volume", TTS_VOLUME)
         for i, text, wav in pending:
