@@ -1,9 +1,10 @@
 """
-TDS Strategy Player (multi-strategy)
+TDS Strategy Player (multi-strategy + hot reload)
 Горячие клавиши:
-    c  — следующий шаг
-    r  — повторить текущий
-    y  — предыдущий
+    F5  — обновить стратегию (перечитать .txt + досинтезировать изменённое)
+    c   — следующий шаг
+    r   — повторить текущий
+    y   — предыдущий
     F9  — сброс (в начало)
     F10 — вкл/выкл «поверх всех окон»
 """
@@ -12,6 +13,7 @@ import sys
 import json
 import queue
 import hashlib
+import threading
 import tkinter as tk
 
 try:
@@ -33,6 +35,7 @@ LAST_STRATEGY_FILE = ".tds_last_strategy"
 MATERIALS_FOLDER         = "materials"   # создаётся по умолчанию
 ACCEPTED_MATERIALS_NAMES = ("materials", "images", "media", "assets")
 
+HOTKEY_REFRESH = "f5"
 HOTKEY_NEXT    = "c"
 HOTKEY_REPEAT  = "r"
 HOTKEY_PREV    = "y"
@@ -49,6 +52,38 @@ ALWAYS_ON_TOP = True
 
 def log(msg):
     print(msg, flush=True)
+
+
+# ---------- Поиск .txt в папке стратегии ----------
+
+def _txt_files_in(dirpath):
+    try:
+        return sorted(
+            n for n in os.listdir(dirpath)
+            if n.lower().endswith(".txt")
+            and os.path.isfile(os.path.join(dirpath, n))
+        )
+    except OSError:
+        return []
+
+
+def has_strategy_file(dirpath):
+    return len(_txt_files_in(dirpath)) > 0
+
+
+def find_strategy_file(dirpath):
+    """Приоритет: strategy.txt > единственный .txt > первый по алфавиту (с предупреждением)."""
+    txt = _txt_files_in(dirpath)
+    if not txt:
+        return None
+    for name in txt:
+        if name.lower() == "strategy.txt":
+            return os.path.join(dirpath, name)
+    if len(txt) == 1:
+        return os.path.join(dirpath, txt[0])
+    log(f"ВНИМАНИЕ: в «{os.path.basename(dirpath)}» несколько .txt: {txt}")
+    log(f"          Использую «{txt[0]}». Переименуйте в strategy.txt для однозначности.")
+    return os.path.join(dirpath, txt[0])
 
 
 # ---------- Поиск и подготовка стратегий ----------
@@ -68,12 +103,12 @@ def ensure_example_strategy():
 
 
 def list_strategies():
-    """Возвращает [(name, path), ...] для всех папок с strategy.txt."""
+    """Возвращает [(name, path), ...] для всех папок, содержащих хотя бы один .txt."""
     os.makedirs(STRATEGIES_DIR, exist_ok=True)
     result = []
     for name in sorted(os.listdir(STRATEGIES_DIR)):
         path = os.path.join(STRATEGIES_DIR, name)
-        if os.path.isdir(path) and os.path.exists(os.path.join(path, "strategy.txt")):
+        if os.path.isdir(path) and has_strategy_file(path):
             result.append((name, path))
     return result
 
@@ -174,7 +209,7 @@ def ask_strategy(strategies):
 # ---------- Разбор strategy.txt ----------
 
 def parse_strategy(path):
-    if not os.path.exists(path):
+    if not path or not os.path.exists(path):
         return []
     steps = []
     with open(path, "r", encoding="utf-8") as f:
@@ -263,7 +298,8 @@ def synthesize(steps, cache_dir):
 # ---------- Основное окно ----------
 
 class StrategyApp:
-    def __init__(self, steps, strategy_name, materials_dir, cache_dir):
+    def __init__(self, strategy_path, steps, strategy_name, materials_dir, cache_dir):
+        self.strategy_path = strategy_path
         self.steps = steps
         self.strategy_name = strategy_name
         self.materials_dir = materials_dir
@@ -272,6 +308,7 @@ class StrategyApp:
         self.events = queue.Queue()
         self.current_photo = None
         self.topmost = ALWAYS_ON_TOP
+        self.refreshing = False
 
         self.root = tk.Tk()
         self.root.title(f"TDS Strategy — {strategy_name}")
@@ -295,11 +332,12 @@ class StrategyApp:
         self.text_label.pack(side="bottom", fill="x", padx=10, pady=6)
 
         hint = (
+            f"{HOTKEY_REFRESH.upper()}=обновить  "
             f"{HOTKEY_NEXT.upper()}=вперёд  "
             f"{HOTKEY_REPEAT.upper()}=повтор  "
             f"{HOTKEY_PREV.upper()}=назад  "
             f"{HOTKEY_RESET.upper()}=сброс  "
-            f"{HOTKEY_TOPMOST.upper()}=поверх окон"
+            f"{HOTKEY_TOPMOST.upper()}=поверх"
         )
         tk.Label(self.root, text=hint, font=("Segoe UI", 9),
                  bg="#111", fg="#777").pack(side="bottom", fill="x", pady=2)
@@ -320,6 +358,7 @@ class StrategyApp:
 
     def _register_hotkeys(self):
         try:
+            keyboard.add_hotkey(HOTKEY_REFRESH, lambda: self.events.put("refresh"))
             keyboard.add_hotkey(HOTKEY_NEXT,    lambda: self.events.put("next"))
             keyboard.add_hotkey(HOTKEY_REPEAT,  lambda: self.events.put("repeat"))
             keyboard.add_hotkey(HOTKEY_PREV,    lambda: self.events.put("prev"))
@@ -332,7 +371,13 @@ class StrategyApp:
     def _tick(self):
         try:
             while True:
-                self._handle(self.events.get_nowait())
+                item = self.events.get_nowait()
+                if isinstance(item, tuple):
+                    self._handle_async(item)
+                elif item == "refresh":
+                    self._start_refresh()
+                else:
+                    self._handle(item)
         except queue.Empty:
             pass
         self.root.after(15, self._tick)
@@ -359,6 +404,90 @@ class StrategyApp:
         elif action == "topmost":
             self.topmost = not self.topmost
             self.root.attributes("-topmost", self.topmost)
+
+    # -------- Обновление стратегии --------
+    def _start_refresh(self):
+        if self.refreshing:
+            log("Обновление уже идёт...")
+            return
+        self.refreshing = True
+        self.counter.config(text="⟳ Обновление стратегии...")
+        threading.Thread(target=self._do_refresh, daemon=True).start()
+
+    def _do_refresh(self):
+        # pyttsx3/SAPI на Windows требует CoInitialize в фоновом потоке
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+        except ImportError:
+            pythoncom = None
+
+        try:
+            strategy_file = find_strategy_file(os.path.dirname(self.strategy_path))
+            if not strategy_file:
+                log(f"Не найден .txt в папке «{self.strategy_name}».")
+                self.events.put(("refresh_fail", None))
+                return
+            self.strategy_path = strategy_file
+
+            new_steps = parse_strategy(strategy_file)
+            if not new_steps:
+                log(f"Стратегия «{self.strategy_name}» пуста — оставляю старую.")
+                self.events.put(("refresh_fail", None))
+                return
+
+            synthesize(new_steps, self.cache_dir)
+
+            new_sounds = []
+            for i in range(len(new_steps)):
+                wav = os.path.join(self.cache_dir, f"step_{i}.wav")
+                try:
+                    new_sounds.append(pygame.mixer.Sound(wav))
+                except Exception as e:
+                    log(f"Не загрузился звук {wav}: {e}")
+                    new_sounds.append(None)
+
+            self.events.put(("refresh_done", (new_steps, new_sounds)))
+        except Exception as e:
+            log(f"Ошибка обновления: {e}")
+            self.events.put(("refresh_fail", None))
+        finally:
+            if pythoncom is not None:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+    def _handle_async(self, item):
+        kind = item[0]
+        self.refreshing = False
+
+        if kind == "refresh_done":
+            _, (new_steps, new_sounds) = item
+            self._stop_audio()
+            self.steps = new_steps
+            self.sounds = new_sounds
+
+            if self.current >= len(self.steps):
+                self.current = len(self.steps) - 1
+            if self.current < -1:
+                self.current = -1
+
+            if self.current >= 0:
+                self._show_current(play=False)
+            else:
+                self.counter.config(text=f"Шаг: -/{len(self.steps)}")
+                self.image_label.config(image="")
+                self.current_photo = None
+                self.text_label.config(text="")
+
+            log(f"Стратегия обновлена: {len(self.steps)} шагов.")
+        else:
+            log("Обновление не удалось.")
+            if self.current >= 0:
+                self._show_current(play=False)
+            else:
+                self.counter.config(text=f"Шаг: -/{len(self.steps)}")
 
     def _show_current(self, play):
         text, img = self.steps[self.current]
@@ -434,7 +563,10 @@ def main():
     name, path = chosen
     save_last_strategy(name)
 
-    strategy_file = os.path.join(path, "strategy.txt")
+    strategy_file = find_strategy_file(path)
+    if not strategy_file:
+        log(f"В папке «{name}» нет .txt.")
+        sys.exit(1)
     materials_dir = find_materials_dir(path)
     cache_dir     = os.path.join(CACHE_ROOT, name)
 
@@ -444,11 +576,12 @@ def main():
         sys.exit(1)
 
     log(f"Стратегия: {name}  ({len(steps)} шагов)")
+    log(f"Файл:      {strategy_file}")
     log(f"Материалы: {materials_dir}")
     log(f"Кэш:       {cache_dir}")
 
     synthesize(steps, cache_dir)
-    StrategyApp(steps, name, materials_dir, cache_dir).run()
+    StrategyApp(strategy_file, steps, name, materials_dir, cache_dir).run()
 
 
 if __name__ == "__main__":
