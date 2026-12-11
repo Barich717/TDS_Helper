@@ -38,6 +38,7 @@ MENU_W,   MENU_H   = 900, 650
 ALWAYS_ON_TOP = True
 
 HOTKEY_LABELS = {
+    "menu":    "Выйти в меню",
     "refresh": "Обновить стратегию",
     "next":    "Следующий шаг",
     "repeat":  "Повторить шаг",
@@ -57,15 +58,16 @@ def log(msg):
 def default_config():
     return {
         "hotkeys": {
+            "menu": "f1",
             "refresh": "f5",
-            "next":    "c",
-            "repeat":  "r",
-            "prev":    "y",
-            "reset":   "f9",
+            "next": "c",
+            "repeat": "r",
+            "prev": "y",
+            "reset": "f9",
             "topmost": "f10",
         },
-        "tts_enabled":   True,
-        "voice_id":      "",
+        "tts_enabled": True,
+        "voice_id": "",
         "last_strategy": "",
     }
 
@@ -268,7 +270,8 @@ class StrategyApp:
         self.hotkeys       = dict(config.get("hotkeys", {}))
 
         self.current = -1
-        self.events  = queue.Queue()
+        self.exiting = False
+        self.events = queue.Queue()
         self.current_photo = None
         self.topmost = ALWAYS_ON_TOP
         self.refreshing = False
@@ -279,11 +282,22 @@ class StrategyApp:
         self.root.configure(bg="#111")
         self.root.attributes("-topmost", self.topmost)
 
+        top_bar = tk.Frame(self.root, bg="#111")
+        top_bar.pack(side="top", fill="x", pady=4)
+
         self.counter = tk.Label(
-            self.root, text=f"Шаг: -/{len(steps)}",
+            top_bar, text=f"Шаг: -/{len(steps)}",
             font=("Segoe UI", 14, "bold"), bg="#111", fg="#4fc3f7",
         )
-        self.counter.pack(side="top", fill="x", pady=4)
+        self.counter.pack(side="left", padx=10)
+
+        self._menu_btn = tk.Button(
+            top_bar, text="← Меню", command=self._exit_to_menu,
+            bg="#333", fg="#eee", font=("Segoe UI", 10),
+            borderwidth=0, activebackground="#4fc3f7",
+            activeforeground="#000", padx=12, cursor="hand2",
+        )
+        self._menu_btn.pack(side="right", padx=10)
 
         self.image_label = tk.Label(self.root, bg="#000")
         self.image_label.pack(expand=True, fill="both", padx=8, pady=4)
@@ -296,12 +310,13 @@ class StrategyApp:
 
         hk = self.hotkeys
         hint = (
-            f"{hk.get('refresh','f5').upper()}=обновить  "
-            f"{hk.get('next','c').upper()}=вперёд  "
-            f"{hk.get('repeat','r').upper()}=повтор  "
-            f"{hk.get('prev','y').upper()}=назад  "
-            f"{hk.get('reset','f9').upper()}=сброс  "
-            f"{hk.get('topmost','f10').upper()}=поверх"
+            f"{hk.get('menu', 'f1').upper()}=меню  "
+            f"{hk.get('refresh', 'f5').upper()}=обновить  "
+            f"{hk.get('next', 'c').upper()}=вперёд  "
+            f"{hk.get('repeat', 'r').upper()}=повтор  "
+            f"{hk.get('prev', 'y').upper()}=назад  "
+            f"{hk.get('reset', 'f9').upper()}=сброс  "
+            f"{hk.get('topmost', 'f10').upper()}=поверх"
         )
         if not self.audio_enabled:
             hint += "   [озвучка выключена]"
@@ -322,6 +337,8 @@ class StrategyApp:
     def _register_hotkeys(self):
         hk = self.hotkeys
         try:
+            keyboard.add_hotkey(hk.get("menu", "f1"),
+                                lambda: self.events.put("menu"))
             keyboard.add_hotkey(hk.get("refresh", "f5"),
                                 lambda: self.events.put("refresh"))
             keyboard.add_hotkey(hk.get("next", "c"),
@@ -340,17 +357,30 @@ class StrategyApp:
 
     def _tick(self):
         try:
-            while True:
-                item = self.events.get_nowait()
+            while not self.exiting:
+                try:
+                    item = self.events.get_nowait()
+                except queue.Empty:
+                    break
                 if isinstance(item, tuple):
                     self._handle_async(item)
                 elif item == "refresh":
                     self._start_refresh()
                 else:
                     self._handle(item)
-        except queue.Empty:
-            pass
-        self.root.after(15, self._tick)
+        except tk.TclError:
+            # окно уже уничтожено — выходим тихо
+            self.exiting = True
+            return
+
+        if not self.exiting:
+            try:
+                self.root.after(15, self._tick)
+            except tk.TclError:
+                pass
+
+    def _exit_to_menu(self):
+        self.events.put("menu")
 
     def _handle(self, action):
         if action == "next":
@@ -364,16 +394,24 @@ class StrategyApp:
         elif action == "repeat":
             if 0 <= self.current < len(self.steps):
                 self._show_current(play=True)
-        elif action == "reset":
-            self.current = -1
-            self._stop_audio()
-            self.image_label.config(image="")
-            self.current_photo = None
-            self.counter.config(text=f"Шаг: -/{len(self.steps)}")
-            self.text_label.config(text="")
         elif action == "topmost":
             self.topmost = not self.topmost
             self.root.attributes("-topmost", self.topmost)
+        elif action == "menu":
+            self.exiting = True
+            self._stop_audio()
+            # 1) Скрываем окно немедленно — даже если destroy() в run()
+            #    почему-то не сработает, пользователь этого не увидит
+            try:
+                self.root.withdraw()
+                self.root.update_idletasks()
+            except Exception as e:
+                log(f"withdraw() не сработал: {e}")
+            # 2) Останавливаем mainloop
+            try:
+                self.root.quit()
+            except Exception as e:
+                log(f"quit() не сработал: {e}")
 
     def _start_refresh(self):
         if self.refreshing:
@@ -835,7 +873,17 @@ class MainMenu:
             StrategyApp(strategy_file, steps, name, materials_dir,
                         cache_dir, sounds, self.config).run()
         finally:
-            self.root.deiconify()
+            log("Возвращаюсь в главное меню.")
+            try:
+                self.root.deiconify()
+                self.root.lift()
+                # На Windows иногда нужно «попросить» фокус у ОС
+                try:
+                    self.root.focus_force()
+                except Exception:
+                    pass
+            except Exception as e:
+                log(f"Не удалось вернуть главное меню: {e}")
 
     # ---- Настройки: сохранение ----
     def _save_settings(self):
@@ -948,8 +996,22 @@ class MainMenu:
         var.set("+".join(parts))
         return "break"
 
+
     def run(self):
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            log("[menu] mainloop returned, cleanup...")
+            try:
+                keyboard.unhook_all()
+            except Exception as e:
+                log(f"unhook_all: {e}")
+            # Пытаемся уничтожить окно. Если не получится — оно уже withdraw'нуто
+            try:
+                self.root.destroy()
+                log("[menu] destroy() ok")
+            except Exception as e:
+                log(f"[menu] destroy() failed: {e}")
 
 
 # ---------- Точка входа ----------
