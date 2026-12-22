@@ -20,12 +20,15 @@ except ImportError as e:
     print("Ошибка:", e)
     sys.exit(1)
 
-
 # ============ КОНСТАНТЫ ============
-STRATEGIES_DIR = "strategies"
-CACHE_ROOT     = "tts_cache"
-CONFIG_FILE    = "config.json"
-LOGO_FILE      = "logo.png"
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(sys.executable)
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+STRATEGIES_DIR = os.path.join(APP_DIR, "strategies")
+CACHE_ROOT     = os.path.join(APP_DIR, "tts_cache")
+CONFIG_FILE    = os.path.join(APP_DIR, "config.json")
+LOGO_FILE      = os.path.join(APP_DIR, "logo.png")
 
 MATERIALS_FOLDER         = "materials"
 ACCEPTED_MATERIALS_NAMES = ("materials", "images", "media", "assets")
@@ -123,16 +126,15 @@ TRANSLATIONS = {
         # вкладка «О разработчиках»
         "about_title":              "О разработчиках",
         "about_placeholder":        (
-            "⚙  Здесь будет информация о разработчиках.\n"
-            "   Заполните этот блок по своему усмотрению: имена, роли, контакты, ссылки.\n\n"
-            "💡  Пример:\n"
-            "   Разработчик идеи: [ваше имя]\n"
-            "   Программирование: [ваше имя]\n"
-            "   Дизайн / карты:  [ваше имя]\n\n"
+            "⚙  Информация о разработчиках:\n"
+            "   Разработчик идеи:  Barich\n"
+            "   Программирование:  Barich\n"
+            "   Дизайн:  Barich\n"
+            "   Тестирование:  Thunder_Piece\n\n"
             "📬  Контакты:\n"
-            "   Discord:  [ваш_ник]\n"
-            "   Telegram: [@ваш_ник]\n"
-            "   YouTube:  [ссылка]"
+            "   Discord:  .dr.nefario\n"
+            "   GitHub:  Barich717\n"
+            "   Roblox:  UN_94896076"
         ),
         "about_version":            "Версия: {v}",
         "about_config":             "Файл конфигурации:",
@@ -215,16 +217,16 @@ TRANSLATIONS = {
 
         "about_title":              "About",
         "about_placeholder":        (
-            "⚙  Developer information goes here.\n"
-            "   Fill this block as you like: names, roles, contacts, links.\n\n"
-            "💡  Example:\n"
-            "   Concept:      [your name]\n"
-            "   Programming:  [your name]\n"
-            "   Design / maps: [your name]\n\n"
+            "⚙  Developer information:\n"
+            "   Concept:      Barich\n"
+            "   Programming:  Barich\n"
+            "   Design:  Barich\n"
+            "   Testing:  Thunder_Piece\n\n"
             "📬  Contacts:\n"
-            "   Discord:  [your_nick]\n"
-            "   Telegram: [@your_nick]\n"
-            "   YouTube:  [link]"
+            "   Discord:  .dr.nefario\n"
+            "   GitHub:  Barich717\n"
+            "   Roblox:  UN_94896076\n"
+            "   Tester's GitHub:  ThunderPiece"
         ),
         "about_version":            "Version: {v}",
         "about_config":             "Config file:",
@@ -263,8 +265,32 @@ def t(key, **kw):
     return s
 
 
+_log_fp = None
+
+def _init_log():
+    """Открываем лог-файл рядом с exe. Безопасно вызывать в любой ОС."""
+    global _log_fp
+    try:
+        p = os.path.join(APP_DIR, "tds_helper.log")
+        # если лог вырос больше мегабайта — пересоздаём
+        if os.path.exists(p) and os.path.getsize(p) > 1_000_000:
+            os.remove(p)
+        _log_fp = open(p, "a", encoding="utf-8")
+    except Exception:
+        _log_fp = None
+
+
 def log(msg):
-    print(msg, flush=True)
+    try:
+        print(msg, flush=True)
+    except Exception:
+        pass  # в --noconsole stdout отсутствует, это нормально
+    if _log_fp is not None:
+        try:
+            _log_fp.write(msg + "\n")
+            _log_fp.flush()
+        except Exception:
+            pass
 
 
 # ---------- Конфиг ----------
@@ -999,7 +1025,7 @@ class MainMenu:
         tk.Frame(pad, height=1, bg="#333").pack(fill="x", pady=20)
 
         info = "\n".join([
-            t("about_version", v="1.2"),
+            t("about_version", v="1.0"),
             f"{t('about_config')}     {os.path.abspath(CONFIG_FILE)}",
             f"{t('about_strategies')} {os.path.abspath(STRATEGIES_DIR)}",
             f"{t('about_cache')}      {os.path.abspath(CACHE_ROOT)}",
@@ -1269,6 +1295,7 @@ class MainMenu:
 # ---------- Точка входа ----------
 
 def main():
+    _init_log()
     log("=== TDS Strategy Player ===")
 
     if not list_strategies():
