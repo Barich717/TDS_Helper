@@ -1,5 +1,5 @@
 """
-TDS Strategy Player — menu version + i18n (ru/en)
+TDS Helper — menu version + i18n (ru/en)
 """
 import os
 import sys
@@ -52,7 +52,7 @@ LANG_NAMES = {"ru": "Русский", "en": "English"}
 TRANSLATIONS = {
     "ru": {
         # окна
-        "app_title":                "TDS Strategy Player",
+        "app_title":                "TDS Helper",
         "battle_title":             "TDS Strategy — {name}",
         "loading_title":            "Загрузка",
         "dialog_warning":           "Внимание",
@@ -150,7 +150,7 @@ TRANSLATIONS = {
     },
 
     "en": {
-        "app_title":                "TDS Strategy Player",
+        "app_title":                "TDS Helper",
         "battle_title":             "TDS Strategy — {name}",
         "loading_title":            "Loading",
         "dialog_warning":           "Warning",
@@ -1296,7 +1296,7 @@ class MainMenu:
 
 def main():
     _init_log()
-    log("=== TDS Strategy Player ===")
+    log("=== TDS Helper ===")
 
     if not list_strategies():
         log("No strategies — creating strategies/Example ...")
